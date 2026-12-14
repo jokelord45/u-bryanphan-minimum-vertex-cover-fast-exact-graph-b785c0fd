@@ -19,7 +19,10 @@ per adjacency row, one int per candidate set):
   no larger than the gain still needed to beat the incumbent, prune.  The
   cover is abandoned as soon as it grows past that limit;
 * memoise candidate sets already visited with at least as many vertices
-  banked, and seed the incumbent with a greedy maximal independent set.
+  banked, and seed the incumbent with greedy maximal independent sets
+  built in ascending-degree, descending-degree and natural order;
+* force any vertex carrying a self-loop into the cover before solving
+  the remaining graph.
 
 Input: the only ``.in`` file in ``$MAKEFUN_INPUT_DIR`` (default ``/input``)
 holding T graphs, each ``N M`` then M edge lines (duplicates allowed, they
@@ -45,15 +48,23 @@ def alpha_component(adj, comp):
         p ^= b
     bit_adj = dict(pairs)
 
-    # Greedy maximal independent set as the first incumbent.
-    rest = comp
+    # Greedy maximal independent sets as the first incumbent.  Trying the
+    # vertices in ascending-degree, descending-degree and natural order
+    # costs O(N^2) bit operations and often raises the incumbent by one,
+    # which is exactly the margin the clique-cover bound prunes against.
     best = 0
-    for b, av in pairs:
-        if rest & b:
-            best += 1
-            rest &= ~(av | b)
-            if not rest:
-                break
+    by_degree = sorted(pairs, key=lambda ba: (ba[1] & comp).bit_count())
+    for ordering in (by_degree, by_degree[::-1], pairs):
+        rest = comp
+        gained = 0
+        for b, av in ordering:
+            if rest & b:
+                gained += 1
+                rest &= ~(av | b)
+                if not rest:
+                    break
+        if gained > best:
+            best = gained
 
     seen = {}
 
@@ -138,7 +149,18 @@ def alpha_component(adj, comp):
 
 def solve_graph(adj, n):
     """Minimum vertex cover size, summed over connected components."""
-    unseen = (1 << n) - 1
+    # A self-loop can only be covered by its own vertex: force those
+    # vertices into the cover, drop them (and their incident edges, which
+    # they already cover), and solve the remaining graph as usual.
+    forced = 0
+    live = (1 << n) - 1
+    for v in range(n):
+        if adj[v] >> v & 1:
+            forced += 1
+            live ^= 1 << v
+    if forced:
+        adj = [row & live for row in adj]
+    unseen = live
     alpha = 0
     while unseen:
         seed = unseen & -unseen
@@ -158,7 +180,7 @@ def solve_graph(adj, n):
             alpha += 1  # isolated vertex, or a single edge
         else:
             alpha += alpha_component(adj, comp)
-    return n - alpha
+    return forced + live.bit_count() - alpha
 
 
 def main():
